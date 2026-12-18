@@ -1,0 +1,772 @@
+<!DOCTYPE html>
+<!--
+  ha-tablet-dashboard / terminal.html
+  Homelab status in the style of a Linux terminal: neofetch block, System Monitor bars,
+  AdGuard Home stats and a Home Assistant health summary.
+
+  Deploy: copy this file to <HA config>/www/  ->  open http://<HA-IP>:8123/local/terminal.html
+  Demo:   open terminal.html?demo=1 in any browser (mock data, no Home Assistant needed)
+
+  Same compatibility rules as home.html: ES5 only, flexbox only (no grid, no CSS variables,
+  no flex gap), no external files, token only in this device's localStorage.
+  Kept deliberately light for a Mali-400 GPU: no text-shadow glow, no scanline overlay,
+  one tiny opacity animation (the cursor) and DOM updates only when text changes.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#000000">
+<title>Homelab | HA Tablet Dashboard</title>
+<style>
+  * { -webkit-box-sizing: border-box; box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: #000000; color: #33ff66;
+    font-family: "Droid Sans Mono", "DejaVu Sans Mono", "Roboto Mono", Menlo, Consolas, "Courier New", monospace;
+    font-size: 14px; line-height: 1.35;
+    -webkit-tap-highlight-color: rgba(0, 0, 0, 0);
+    -webkit-text-size-adjust: 100%;
+  }
+  .hidden { display: none !important; }
+  pre { margin: 0; font-family: inherit; font-size: inherit; white-space: pre-wrap; word-wrap: break-word; }
+  button, input { font-family: inherit; font-size: inherit; }
+
+  .term { padding: 8px 12px 12px; min-height: 100%; }
+  .bar-top { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; color: #1f9a45; margin-bottom: 4px; }
+  .grow { -webkit-flex: 1 1 auto; flex: 1 1 auto; min-width: 0; }
+  .tbtn { background: transparent; border: 0; color: #33ff66; padding: 6px 0 6px 12px; cursor: pointer; }
+  .tbtn:active { color: #ffffff; }
+
+  /* Mobile first: one column. Two columns on a landscape tablet (roughly 850-960 CSS px on the SM-T285). */
+  .cols { display: block; }
+  .col { min-width: 0; }
+  @media (min-width: 760px) {
+    .cols { display: -webkit-flex; display: flex; -webkit-align-items: flex-start; align-items: flex-start; }
+    .col { -webkit-flex: 1 1 0; flex: 1 1 0; }
+    .col-left { margin-right: 24px; }
+  }
+
+  .cmd { margin-top: 10px; color: #d0ffd8; }
+  .ps1 { color: #7dff9b; font-weight: bold; }
+  .ps1 .path { color: #4fb3ff; }
+  .out { margin-top: 2px; }
+
+  .neo { display: -webkit-flex; display: flex; margin-top: 2px; }
+  .tux { color: #d0ffd8; margin-right: 18px; -webkit-flex: 0 0 auto; flex: 0 0 auto; }
+
+  /* Colour roles */
+  .k { color: #7dff9b; font-weight: bold; }
+  .w { color: #d0ffd8; }
+  .d { color: #1f9a45; }
+  .y { color: #ffd23f; }
+  .r { color: #ff4f4f; }
+  .c { color: #4fb3ff; }
+  .stale { opacity: 0.45; }
+  .swatch { display: inline-block; width: 18px; height: 12px; margin-right: 2px; }
+
+  .cursor { display: inline-block; width: 9px; height: 16px; background: #33ff66; vertical-align: text-bottom; margin-left: 4px;
+    -webkit-animation: blink 1s step-end infinite; animation: blink 1s step-end infinite; }
+  @-webkit-keyframes blink { 50% { opacity: 0; } }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  /* Setup screen, terminal flavoured */
+  .setup { max-width: 640px; padding: 16px; }
+  .setup p { margin: 6px 0; }
+  .setup input {
+    width: 100%; height: 42px; margin: 8px 0; padding: 0 8px;
+    background: #000; color: #d0ffd8; border: 1px solid #1f9a45; border-radius: 0;
+    -webkit-user-select: text; user-select: text;
+  }
+  .setup button { background: #0d2b16; color: #7dff9b; border: 1px solid #1f9a45; height: 40px; padding: 0 16px; margin-right: 8px; }
+  .setup button[disabled] { opacity: 0.5; }
+
+  .dim { position: fixed; left: 0; top: 0; right: 0; bottom: 0; background: #000; pointer-events: none; z-index: 30; }
+</style>
+</head>
+<body>
+
+<!-- ================= First-run setup ================= -->
+<div id="setup" class="setup hidden">
+  <p><span class="ps1">setup@dashboard:~$</span> <span class="w">ha auth login</span></p>
+  <p class="d"># Needs a Home Assistant long-lived access token (Profile &gt; Security).</p>
+  <p class="d"># It is shown only once when created. Stored only in this browser's localStorage.</p>
+  <input id="token-input" type="password" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="paste token here">
+  <div>
+    <button id="token-save">connect</button><button id="token-show">show</button>
+  </div>
+  <p id="setup-msg" class="r"></p>
+  <p class="d"># No Home Assistant at hand? open terminal.html?demo=1</p>
+</div>
+
+<!-- ================= Terminal ================= -->
+<div id="app" class="term hidden">
+  <div class="bar-top">
+    <span class="grow" id="motd">Last login: --</span>
+    <span id="conn">[ connecting ]</span>
+    <button class="tbtn" data-act="reload">[reload]</button>
+    <a class="tbtn" id="link-home" href="home.html" style="text-decoration:none">[home]</a>
+    <button class="tbtn" data-act="logout">[logout]</button>
+  </div>
+
+  <div id="cols" class="cols">
+    <div class="col col-left">
+      <div class="cmd"><span class="ps1 ps1-text"></span> neofetch</div>
+      <div class="neo">
+<pre class="tux">    .--.
+   |o_o |
+   |:_/ |
+  //   \ \
+ (|     | )
+/'\_   _/`\
+\___)=(___/</pre>
+        <pre id="out-neo" class="grow"></pre>
+      </div>
+
+      <div class="cmd"><span class="ps1 ps1-text"></span> ha --summary</div>
+      <pre id="out-ha" class="out"></pre>
+    </div>
+
+    <div class="col col-right">
+      <div class="cmd"><span class="ps1 ps1-text"></span> sysmon --bars</div>
+      <pre id="out-sys" class="out"></pre>
+
+      <div class="cmd"><span class="ps1 ps1-text"></span> adguard --stats</div>
+      <pre id="out-adg" class="out"></pre>
+
+      <div class="cmd"><span class="ps1 ps1-text"></span> date <span class="w" id="clock"></span><span class="cursor"></span></div>
+    </div>
+  </div>
+</div>
+
+<div id="dim" class="dim hidden"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* =====================================================================
+   * CONFIG: edit to taste. Entities are auto-detected; OVERRIDES pin them.
+   * =================================================================== */
+  var CONFIG = {
+    // '' = same origin (file served from config/www/ as /local/terminal.html). See home.html.
+    HA_URL: '',
+    POLL_MS: 10000,
+    CONFIG_POLL_MS: 600000,   // /api/config (HA version, location name) changes rarely
+    TIMEOUT_MS: 8000,
+
+    PROMPT_USER: 'admin',     // shown in the prompt: admin@<hostname>:~$
+    HOSTNAME: '',             // '' = derived from Home Assistant's location name
+    HOST_MODEL: '',           // optional neofetch "Host" line, e.g. 'HP t540 thin client'
+
+    // Thresholds for green / yellow / red.
+    PCT_WARN: 70, PCT_CRIT: 90,
+    TEMP_WARN: 65, TEMP_CRIT: 80,
+
+    BAR_WIDTH: 20,
+    // If the block characters render as boxes or misalign on your tablet, set true for '#' and '.'.
+    ASCII_BARS: false,
+
+    HIDE: [
+      // 'sensor.system_monitor_disk_usage_boot'
+    ],
+
+    // Pin a metric to an exact entity_id when auto-detection guesses wrong
+    // (for example when your entity ids were generated in another language).
+    OVERRIDES: {
+      cpu: '', memory: '', swap: '', cpu_temp: '', last_boot: '',
+      load_1: '', load_5: '', load_15: '',
+      dns_queries: '', dns_blocked: '', blocked_ratio: '', rules_count: '', processing_speed: '',
+      protection: ''
+    },
+
+    DIM: { from: 23, to: 6, opacity: 0.55 },
+    PIXEL_SHIFT_MS: 180000,
+    TOKEN_KEY: 'ha_tablet_dash.token',   // shared with home.html
+    DAYS: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+    MONTHS: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+  };
+
+  /* Detection patterns. Covers both the old YAML names (sensor.processor_use,
+     sensor.memory_use_percent, sensor.load_1m ...) and the UI integration's names
+     (sensor.system_monitor_processor_use, sensor.system_monitor_memory_usage ...). */
+  var DETECT = {
+    cpu: { re: /processor_use/, unit: '%' },
+    memory: { re: /memory_use_percent|memory_usage/, unit: '%' },
+    swap: { re: /swap_use_percent|swap_usage/, unit: '%' },
+    cpu_temp: { re: /processor_temperature|cpu_temp/ },
+    last_boot: { re: /last_boot/ },
+    load_1: { re: /load_1m|load_1_min/ },
+    load_5: { re: /load_5m|load_5_min/ },
+    load_15: { re: /load_15m|load_15_min/ },
+    dns_queries: { re: /adguard.*dns_queries$/ },
+    dns_blocked: { re: /adguard.*dns_queries_blocked$/ },
+    blocked_ratio: { re: /adguard.*blocked_ratio/ },
+    rules_count: { re: /adguard.*rules_count/ },
+    processing_speed: { re: /adguard.*processing_speed/ },
+    protection: { re: /^switch\.adguard.*protection/ }
+  };
+  var DISK_RE = /disk_use_percent|disk_usage/;
+
+  /* ---------------------------------------------------------------------
+   * State and utilities (same helpers as home.html, kept inline so each file
+   * stays self-contained)
+   * ------------------------------------------------------------------- */
+  var S = {
+    demo: false, token: null, running: false,
+    entities: [], byId: {}, haConfig: null,
+    pollTimer: null, configTimer: null, lastOk: 0, firstSeen: null
+  };
+
+  function $(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s === null || s === undefined ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  function num(v) { var n = parseFloat(v); return isNaN(n) || !isFinite(n) ? null : n; }
+  function fmt(n, d) { if (n === null) { return 'n/a'; } var f = Math.pow(10, d); return String(Math.round(n * f) / f); }
+  function pad2(n) { return n < 10 ? '0' + n : String(n); }
+  function padRight(s, n) { s = String(s); while (s.length < n) { s += ' '; } return s; }
+  function padLeft(s, n) { s = String(s); while (s.length < n) { s = ' ' + s; } return s; }
+  function repeat(ch, n) { var s = ''; for (var i = 0; i < n; i++) { s += ch; } return s; }
+  function thousands(n) {
+    if (n === null) { return 'n/a'; }
+    var s = String(Math.round(n));
+    var out = '';
+    while (s.length > 3) { out = ',' + s.slice(-3) + out; s = s.slice(0, -3); }
+    return s + out;
+  }
+  function domainOf(id) { return id.split('.')[0]; }
+  function attrs(e) { return (e && e.attributes) || {}; }
+  function fname(e) { return attrs(e).friendly_name || e.entity_id; }
+  function isUnavailable(e) { return !e || e.state === 'unavailable' || e.state === 'unknown'; }
+  function pageHidden() { return document.hidden || document.webkitHidden || false; }
+  function isHidden(id) {
+    for (var i = 0; i < CONFIG.HIDE.length; i++) {
+      var p = CONFIG.HIDE[i];
+      if (p.charAt(p.length - 1) === '*') { if (id.indexOf(p.slice(0, -1)) === 0) { return true; } }
+      else if (p === id) { return true; }
+    }
+    return false;
+  }
+  function setHTML(el, html) { if (el._lastHTML !== html) { el.innerHTML = html; el._lastHTML = html; } }
+  function setText(el, text) { if (el._lastText !== text) { el.textContent = text; el._lastText = text; } }
+  function show(el, on) {
+    var c = ' ' + el.className + ' ';
+    var has = c.indexOf(' hidden ') !== -1;
+    if (on && has) { el.className = c.replace(' hidden ', ' ').replace(/^\s+|\s+$/g, ''); }
+    if (!on && !has) { el.className = (el.className + ' hidden').replace(/^\s+/, ''); }
+  }
+  function span(cls, text) { return '<span class="' + cls + '">' + esc(text) + '</span>'; }
+
+  var store = {
+    get: function (k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
+    set: function (k, v) { try { window.localStorage.setItem(k, v); return true; } catch (e) { return false; } },
+    del: function (k) { try { window.localStorage.removeItem(k); } catch (e) { /* ignore */ } }
+  };
+
+  /* Parse Home Assistant ISO timestamps without relying on Date.parse quirks of old engines. */
+  function parseIso(s) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|([+-])(\d{2}):?(\d{2}))?$/.exec(String(s || ''));
+    if (!m) { return null; }
+    var t = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+    if (m[8]) {
+      var off = (parseInt(m[9], 10) * 60 + parseInt(m[10], 10)) * 60000;
+      t -= (m[8] === '+' ? 1 : -1) * off;
+    }
+    return t;
+  }
+
+  function uptimeText(ms) {
+    if (ms === null || ms < 0) { return 'n/a'; }
+    var mins = Math.floor(ms / 60000);
+    var d = Math.floor(mins / 1440);
+    var h = Math.floor((mins % 1440) / 60);
+    var m = mins % 60;
+    var parts = [];
+    if (d) { parts.push(d + (d === 1 ? ' day' : ' days')); }
+    if (h) { parts.push(h + (h === 1 ? ' hour' : ' hours')); }
+    parts.push(m + (m === 1 ? ' min' : ' mins'));
+    return parts.join(', ');
+  }
+
+  /* ---------------------------------------------------------------------
+   * Home Assistant REST client (XMLHttpRequest + callbacks; see home.html for why)
+   * ------------------------------------------------------------------- */
+  function request(method, path, body, cb) {
+    if (S.demo) { demoRequest(path, cb); return; }
+    var xhr = new XMLHttpRequest();
+    var done = false;
+    function finish(err, data) { if (!done) { done = true; cb(err, data); } }
+    try {
+      xhr.open(method, CONFIG.HA_URL + path, true);
+      xhr.timeout = CONFIG.TIMEOUT_MS;
+      xhr.setRequestHeader('Authorization', 'Bearer ' + S.token);
+      if (body) { xhr.setRequestHeader('Content-Type', 'application/json'); }
+    } catch (e) { finish({ type: 'network', status: 0 }); return; }
+    xhr.onload = function () {
+      var st = xhr.status;
+      if (st >= 200 && st < 300) {
+        var data = null;
+        try { data = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch (e2) { finish({ type: 'parse', status: st }); return; }
+        finish(null, data);
+      } else if (st === 401 || st === 403) {
+        finish({ type: 'auth', status: st });
+      } else {
+        finish({ type: st === 0 ? 'network' : 'http', status: st });
+      }
+    };
+    xhr.onerror = function () { finish({ type: 'network', status: 0 }); };
+    xhr.ontimeout = function () { finish({ type: 'timeout', status: 0 }); };
+    setTimeout(function () { if (!done) { try { xhr.abort(); } catch (e3) { /* ignore */ } finish({ type: 'timeout', status: 0 }); } }, CONFIG.TIMEOUT_MS + 1000);
+    xhr.send(body ? JSON.stringify(body) : null);
+  }
+
+  function errText(err) {
+    if (err.type === 'timeout') { return 'timed out'; }
+    if (err.type === 'network') { return 'network unreachable'; }
+    if (err.type === 'parse') { return 'bad response'; }
+    return 'HTTP ' + err.status;
+  }
+  function authMessage(err) {
+    if (err.status === 403) {
+      return '403 Forbidden. Too many bad tokens can trigger ip_ban: check config/ip_bans.yaml, then paste a valid token.';
+    }
+    return '401 Unauthorized. The token was rejected. Tokens are shown only once, so create a new long-lived token.';
+  }
+
+  /* ---------------------------------------------------------------------
+   * Setup / token
+   * ------------------------------------------------------------------- */
+  function importTokenFromHash() {
+    var m = /[#&]token=([^&]+)/.exec(location.hash || '');
+    if (!m) { return; }
+    store.set(CONFIG.TOKEN_KEY, decodeURIComponent(m[1]));
+    if (window.history && history.replaceState) { history.replaceState(null, '', location.pathname + location.search); }
+    else { location.hash = ''; }
+  }
+
+  function showSetup(msg) {
+    stopRunning();
+    show($('app'), false);
+    show($('setup'), true);
+    $('setup-msg').textContent = msg || '';
+  }
+
+  function onSaveToken() {
+    var input = $('token-input');
+    var token = (input.value || '').replace(/\s+/g, '');
+    var msg = $('setup-msg');
+    if (token.length < 20) { msg.textContent = 'error: token too short, paste the whole string'; return; }
+    $('token-save').disabled = true;
+    msg.textContent = 'checking...';
+    S.token = token;
+    request('GET', '/api/', null, function (err) {
+      $('token-save').disabled = false;
+      if (err) {
+        msg.textContent = 'error: ' + (err.type === 'auth' ? authMessage(err) : 'cannot reach Home Assistant (' + errText(err) + ')');
+        return;
+      }
+      if (!store.set(CONFIG.TOKEN_KEY, token)) { msg.textContent = 'warning: storage disabled, token kept for this session only'; }
+      input.value = '';
+      startApp();
+    });
+  }
+
+  function logout() {
+    if (!window.confirm('Forget the Home Assistant token on this tablet?')) { return; }
+    store.del(CONFIG.TOKEN_KEY);
+    S.token = null;
+    showSetup('logged out');
+  }
+
+  function cacheBust() {
+    var q = location.search.replace(/([?&])v=\d+&?/, '$1').replace(/[?&]$/, '');
+    location.href = location.pathname + (q ? q + '&' : '?') + 'v=' + new Date().getTime();
+  }
+
+  /* ---------------------------------------------------------------------
+   * Polling
+   * ------------------------------------------------------------------- */
+  function startApp() {
+    show($('setup'), false);
+    show($('app'), true);
+    S.running = true;
+    if (!S.firstSeen) { S.firstSeen = new Date(); }
+    setText($('motd'), 'Last login: ' + dateText(S.firstSeen) + ' from tablet');
+    loadConfig();
+    poll();
+  }
+
+  function stopRunning() {
+    S.running = false;
+    clearTimeout(S.pollTimer);
+    clearTimeout(S.configTimer);
+  }
+
+  function loadConfig() {
+    clearTimeout(S.configTimer);
+    request('GET', '/api/config', null, function (err, data) {
+      if (!err && data) { S.haConfig = data; renderAll(); }
+      if (S.running) { S.configTimer = setTimeout(loadConfig, err ? CONFIG.POLL_MS : CONFIG.CONFIG_POLL_MS); }
+    });
+  }
+
+  function poll() {
+    clearTimeout(S.pollTimer);
+    if (!S.running) { return; }
+    if (pageHidden()) { S.pollTimer = setTimeout(poll, CONFIG.POLL_MS); return; }
+    request('GET', '/api/states', null, function (err, data) {
+      if (!S.running) { return; }
+      if (err && err.type === 'auth') { showSetup(authMessage(err)); return; }
+      if (err || !data || typeof data.length !== 'number') {
+        setOnline(false, err || { type: 'parse', status: 200 });
+      } else {
+        setOnline(true);
+        ingest(data);
+        renderAll();
+      }
+      S.pollTimer = setTimeout(poll, CONFIG.POLL_MS);
+    });
+  }
+
+  function setOnline(ok, err) {
+    if (ok) {
+      S.lastOk = new Date().getTime();
+      setHTML($('conn'), span('k', '[ ONLINE ]'));
+    } else {
+      setHTML($('conn'), span('r', '[ OFFLINE: ' + errText(err) + ', retrying ]'));
+    }
+    $('cols').className = ok ? 'cols' : 'cols stale';
+  }
+
+  function ingest(list) {
+    var byId = {};
+    var kept = [];
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i];
+      if (!e || !e.entity_id || isHidden(e.entity_id)) { continue; }
+      byId[e.entity_id] = e;
+      kept.push(e);
+    }
+    S.entities = kept;
+    S.byId = byId;
+  }
+
+  /* Find the entity for a metric: override first, then the first match of its pattern. */
+  function find(key) {
+    var o = CONFIG.OVERRIDES[key];
+    if (o) { return S.byId[o] || null; }
+    var rule = DETECT[key];
+    for (var i = 0; i < S.entities.length; i++) {
+      var e = S.entities[i];
+      if (!rule.re.test(e.entity_id)) { continue; }
+      if (rule.unit && attrs(e).unit_of_measurement !== rule.unit) { continue; }
+      return e;
+    }
+    return null;
+  }
+  function val(key) { var e = find(key); return e && !isUnavailable(e) ? num(e.state) : null; }
+
+  function findDisks() {
+    var out = [];
+    for (var i = 0; i < S.entities.length; i++) {
+      var e = S.entities[i];
+      if (DISK_RE.test(e.entity_id) && attrs(e).unit_of_measurement === '%') { out.push(e); }
+    }
+    return out;
+  }
+  function diskLabel(e) {
+    var m = /(\/\S*)\s*$/.exec(fname(e));
+    return m ? m[1] : '/';
+  }
+
+  /* ---------------------------------------------------------------------
+   * Rendering (each block is one <pre>, rewritten only when its text changes)
+   * ------------------------------------------------------------------- */
+  function level(v, warn, crit) {
+    if (v === null) { return 'd'; }
+    return v >= crit ? 'r' : (v >= warn ? 'y' : 'k');
+  }
+
+  function bar(pct, warn, crit, fixedCls) {
+    var w = CONFIG.BAR_WIDTH;
+    var full = CONFIG.ASCII_BARS ? '#' : '\u2588';
+    var empty = CONFIG.ASCII_BARS ? '.' : '\u2591';
+    if (pct === null) { return span('d', '[' + repeat(empty, w) + ']'); }
+    var n = Math.round(Math.max(0, Math.min(100, pct)) / 100 * w);
+    return span('d', '[') + span(fixedCls || level(pct, warn, crit), repeat(full, n)) + span('d', repeat(empty, w - n) + ']');
+  }
+
+  function pctText(v) { return v === null ? padLeft('n/a', 6) : padLeft(fmt(v, 1) + '%', 6); }
+
+  function hostname() {
+    if (CONFIG.HOSTNAME) { return CONFIG.HOSTNAME; }
+    var n = S.haConfig && S.haConfig.location_name;
+    var slug = String(n || 'homeassistant').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    return slug || 'homeassistant';
+  }
+
+  function renderPrompt() {
+    var html = '<span class="ps1">' + esc(CONFIG.PROMPT_USER + '@' + hostname()) + ':<span class="path">~</span>$</span>';
+    var nodes = document.getElementsByClassName ? document.getElementsByClassName('ps1-text') : [];
+    for (var i = 0; i < nodes.length; i++) { setHTML(nodes[i], html); }
+  }
+
+  function renderAll() {
+    renderPrompt();
+    renderNeofetch();
+    renderHaSummary();
+    renderSysmon();
+    renderAdguard();
+  }
+
+  function info(label, value, cls) { return span('k', label) + span('d', ': ') + span(cls || 'w', value) + '\n'; }
+
+  function renderNeofetch() {
+    var c = S.haConfig || {};
+    var user = CONFIG.PROMPT_USER + '@' + hostname();
+    var cpu = val('cpu');
+    var temp = val('cpu_temp');
+    var mem = val('memory');
+    var disks = findDisks();
+    var boot = find('last_boot');
+    var bootT = boot && !isUnavailable(boot) ? parseIso(boot.state) : null;
+    var l1 = val('load_1');
+    var l5 = val('load_5');
+    var l15 = val('load_15');
+    var unavailable = 0;
+    for (var i = 0; i < S.entities.length; i++) { if (isUnavailable(S.entities[i])) { unavailable++; } }
+
+    var out = span('k', user) + '\n' + span('d', repeat('-', user.length)) + '\n';
+    out += info('OS', 'Home Assistant ' + (c.version || 'n/a'));
+    if (CONFIG.HOST_MODEL) { out += info('Host', CONFIG.HOST_MODEL); }
+    out += info('Uptime', bootT === null ? 'n/a' : uptimeText(new Date().getTime() - bootT));
+    var loads = [];
+    if (l1 !== null) { loads.push(fmt(l1, 2)); }
+    if (l5 !== null) { loads.push(fmt(l5, 2)); }
+    if (l15 !== null) { loads.push(fmt(l15, 2)); }
+    out += info('Load', loads.length ? loads.join(' ') : 'n/a');
+    out += span('k', 'CPU') + span('d', ': ') + span(level(cpu, CONFIG.PCT_WARN, CONFIG.PCT_CRIT), cpu === null ? 'n/a' : fmt(cpu, 1) + '%') +
+      (temp === null ? '' : span('d', ' @ ') + span(level(temp, CONFIG.TEMP_WARN, CONFIG.TEMP_CRIT), fmt(temp, 0) + '\u00b0C')) + '\n';
+    out += span('k', 'Memory') + span('d', ': ') + span(level(mem, CONFIG.PCT_WARN, CONFIG.PCT_CRIT), mem === null ? 'n/a' : fmt(mem, 1) + '%') + '\n';
+    out += info('Disks', disks.length ? disks.length + ' mounted' : 'n/a');
+    out += info('Entities', S.entities.length + ' (' + unavailable + ' unavailable)', unavailable ? 'y' : 'w');
+    out += info('Timezone', c.time_zone || 'n/a');
+    out += '\n';
+    var colors = ['#000000', '#ff4f4f', '#33ff66', '#ffd23f', '#4fb3ff', '#c678dd', '#56d4dd', '#d0ffd8'];
+    for (var j = 0; j < colors.length; j++) { out += '<span class="swatch" style="background:' + colors[j] + '"></span>'; }
+    setHTML($('out-neo'), out);
+  }
+
+  function countOn(domain) {
+    var on = 0;
+    var total = 0;
+    for (var i = 0; i < S.entities.length; i++) {
+      var e = S.entities[i];
+      if (domainOf(e.entity_id) !== domain) { continue; }
+      total++;
+      if (e.state === 'on') { on++; }
+    }
+    return { on: on, total: total };
+  }
+
+  function renderHaSummary() {
+    var rows = [['lights', 'light'], ['switches', 'switch'], ['automations', 'automation'], ['binary', 'binary_sensor']];
+    var out = '';
+    for (var i = 0; i < rows.length; i++) {
+      var c = countOn(rows[i][1]);
+      if (!c.total) { continue; }
+      out += span('k', padRight(rows[i][0], 12)) + span('w', padLeft(c.on, 3)) + span('d', ' / ' + c.total + ' on') + '\n';
+    }
+    var bad = [];
+    for (var j = 0; j < S.entities.length; j++) { if (isUnavailable(S.entities[j])) { bad.push(S.entities[j].entity_id); } }
+    out += span('k', padRight('unavailable', 12)) + span(bad.length ? 'y' : 'w', padLeft(bad.length, 3)) + '\n';
+    for (var k = 0; k < bad.length && k < 4; k++) { out += span('d', '  - ' + bad[k]) + '\n'; }
+    if (bad.length > 4) { out += span('d', '  ... and ' + (bad.length - 4) + ' more') + '\n'; }
+    setHTML($('out-ha'), out);
+  }
+
+  function renderSysmon() {
+    var cpu = val('cpu');
+    var mem = val('memory');
+    var swap = find('swap');
+    var temp = val('cpu_temp');
+    var disks = findDisks();
+    if (cpu === null && mem === null && !disks.length && temp === null) {
+      setHTML($('out-sys'), span('r', 'sysmon: no System Monitor sensors found') + '\n' +
+        span('d', '# add the System Monitor integration in Home Assistant, or set CONFIG.OVERRIDES') + '\n');
+      return;
+    }
+    var w = CONFIG.PCT_WARN;
+    var c = CONFIG.PCT_CRIT;
+    var out = span('k', padRight('CPU', 10)) + bar(cpu, w, c) + span(level(cpu, w, c), pctText(cpu)) + '\n';
+    out += span('k', padRight('MEM', 10)) + bar(mem, w, c) + span(level(mem, w, c), pctText(mem)) + '\n';
+    if (swap) {
+      var sv = isUnavailable(swap) ? null : num(swap.state);
+      out += span('k', padRight('SWAP', 10)) + bar(sv, w, c) + span(level(sv, w, c), pctText(sv)) + '\n';
+    }
+    for (var i = 0; i < disks.length; i++) {
+      var dv = isUnavailable(disks[i]) ? null : num(disks[i].state);
+      var label = diskLabel(disks[i]);
+      if (label.length > 9) { label = '\u2026' + label.slice(-8); }
+      out += span('k', padRight(label, 10)) + bar(dv, w, c) + span(level(dv, w, c), pctText(dv)) + '\n';
+    }
+    if (temp !== null) {
+      // Scale 0..100 degC onto the bar so temperature reads like the other rows.
+      out += span('k', padRight('CPU TEMP', 10)) + bar(temp, CONFIG.TEMP_WARN, CONFIG.TEMP_CRIT) +
+        span(level(temp, CONFIG.TEMP_WARN, CONFIG.TEMP_CRIT), padLeft(fmt(temp, 0) + '\u00b0C', 6)) + '\n';
+    }
+    setHTML($('out-sys'), out);
+  }
+
+  function renderAdguard() {
+    var q = val('dns_queries');
+    var b = val('dns_blocked');
+    var ratio = val('blocked_ratio');
+    var rules = val('rules_count');
+    var speed = val('processing_speed');
+    var prot = find('protection');
+    if (q === null && b === null && ratio === null && rules === null && !prot) {
+      setHTML($('out-adg'), span('r', 'bash: adguard: command not found') + '\n' +
+        span('d', '# AdGuard Home integration not detected (n/a)') + '\n');
+      return;
+    }
+    if (ratio === null && q && b !== null) { ratio = b / q * 100; }
+    var out = '';
+    if (prot) {
+      var on = prot.state === 'on';
+      out += span('k', padRight('protection', 12)) + span(on ? 'k' : 'r', on ? '\u25cf ON' : '\u25cf OFF') + '\n';
+    }
+    out += span('k', padRight('queries', 12)) + span('w', thousands(q)) + '\n';
+    out += span('k', padRight('blocked', 12)) + span('w', padRight(thousands(b), 9)) +
+      bar(ratio, 0, 0, 'c') + ' ' + span('c', ratio === null ? 'n/a' : fmt(ratio, 1) + '%') + '\n';
+    out += span('k', padRight('rules', 12)) + span('w', thousands(rules)) + '\n';
+    out += span('k', padRight('avg speed', 12)) + span('w', speed === null ? 'n/a' : fmt(speed, 2) + ' ms') + '\n';
+    setHTML($('out-adg'), out);
+  }
+
+  /* ---------------------------------------------------------------------
+   * Clock, dimming, burn-in
+   * ------------------------------------------------------------------- */
+  function dateText(d) {
+    return CONFIG.DAYS[d.getDay()] + ' ' + CONFIG.MONTHS[d.getMonth()] + ' ' + pad2(d.getDate()) + ' ' +
+      pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds()) + ' ' + d.getFullYear();
+  }
+  function tickClock() { setText($('clock'), dateText(new Date())); }
+
+  function updateDim() {
+    var dim = $('dim');
+    var c = CONFIG.DIM;
+    if (!c) { show(dim, false); return; }
+    var h = new Date().getHours();
+    var night = c.from > c.to ? (h >= c.from || h < c.to) : (h >= c.from && h < c.to);
+    dim.style.opacity = String(c.opacity);
+    show(dim, night);
+  }
+
+  var SHIFTS = [[0, 0], [2, 1], [1, 3], [-1, 2], [-2, 0], [-1, -2], [1, -1]];
+  var shiftIndex = 0;
+  function pixelShift() {
+    shiftIndex = (shiftIndex + 1) % SHIFTS.length;
+    var t = 'translate(' + SHIFTS[shiftIndex][0] + 'px,' + SHIFTS[shiftIndex][1] + 'px)';
+    $('app').style.webkitTransform = t;
+    $('app').style.transform = t;
+  }
+
+  /* ---------------------------------------------------------------------
+   * Demo mode (?demo=1)
+   * ------------------------------------------------------------------- */
+  var demoDb = null;
+  function demoEntity(id, state, a) { return { entity_id: id, state: state, attributes: a }; }
+  function demoInit() {
+    var boot = new Date(new Date().getTime() - ((3 * 24 + 4) * 60 + 12) * 60000);
+    demoDb = [
+      demoEntity('sensor.system_monitor_processor_use', '18', { friendly_name: 'System Monitor Processor use', unit_of_measurement: '%' }),
+      demoEntity('sensor.system_monitor_memory_usage', '46.3', { friendly_name: 'System Monitor Memory usage', unit_of_measurement: '%' }),
+      demoEntity('sensor.system_monitor_swap_usage', '3.1', { friendly_name: 'System Monitor Swap usage', unit_of_measurement: '%' }),
+      demoEntity('sensor.system_monitor_disk_usage', '41.7', { friendly_name: 'System Monitor Disk usage /', unit_of_measurement: '%' }),
+      demoEntity('sensor.system_monitor_disk_usage_mnt_hdd1', '78.2', { friendly_name: 'System Monitor Disk usage /mnt/hdd1', unit_of_measurement: '%' }),
+      demoEntity('sensor.system_monitor_disk_usage_mnt_hdd2', '93.5', { friendly_name: 'System Monitor Disk usage /mnt/hdd2', unit_of_measurement: '%' }),
+      demoEntity('sensor.system_monitor_processor_temperature', '52', { friendly_name: 'System Monitor Processor temperature', unit_of_measurement: '\u00b0C', device_class: 'temperature' }),
+      demoEntity('sensor.system_monitor_load_1_min', '0.42', { friendly_name: 'System Monitor Load (1 min)' }),
+      demoEntity('sensor.system_monitor_load_5_min', '0.37', { friendly_name: 'System Monitor Load (5 min)' }),
+      demoEntity('sensor.system_monitor_load_15_min', '0.31', { friendly_name: 'System Monitor Load (15 min)' }),
+      demoEntity('sensor.system_monitor_last_boot', boot.toISOString ? boot.toISOString() : '', { friendly_name: 'System Monitor Last boot', device_class: 'timestamp' }),
+      demoEntity('sensor.adguard_home_dns_queries', '48213', { friendly_name: 'AdGuard Home DNS queries' }),
+      demoEntity('sensor.adguard_home_dns_queries_blocked', '7964', { friendly_name: 'AdGuard Home DNS queries blocked' }),
+      demoEntity('sensor.adguard_home_dns_queries_blocked_ratio', '16.52', { friendly_name: 'AdGuard Home DNS queries blocked ratio', unit_of_measurement: '%' }),
+      demoEntity('sensor.adguard_home_rules_count', '142380', { friendly_name: 'AdGuard Home Rules count' }),
+      demoEntity('sensor.adguard_home_average_processing_speed', '3.27', { friendly_name: 'AdGuard Home Average processing speed', unit_of_measurement: 'ms' }),
+      demoEntity('switch.adguard_home_protection', 'on', { friendly_name: 'AdGuard Home Protection' }),
+      demoEntity('light.living_room', 'on', {}), demoEntity('light.kitchen', 'off', {}), demoEntity('light.bedroom', 'off', {}),
+      demoEntity('switch.fan', 'on', {}), demoEntity('switch.water_heater', 'off', {}),
+      demoEntity('automation.night_mode', 'on', {}), demoEntity('automation.morning_lights', 'on', {}), demoEntity('automation.vacation', 'off', {}),
+      demoEntity('sensor.garden_soil_moisture', 'unavailable', {}), demoEntity('switch.garden_pump', 'unavailable', {})
+    ];
+  }
+  function demoRequest(path, cb) {
+    if (!demoDb) { demoInit(); }
+    setTimeout(function () {
+      if (path === '/api/config') { cb(null, { location_name: 'Homelab', version: '2026.12.1', time_zone: 'Asia/Ho_Chi_Minh' }); return; }
+      if (path === '/api/states') {
+        for (var i = 0; i < demoDb.length; i++) {
+          var e = demoDb[i];
+          if (e.entity_id === 'sensor.system_monitor_processor_use') { e.state = String(Math.round(10 + Math.random() * 25)); }
+          if (e.entity_id === 'sensor.adguard_home_dns_queries') { e.state = String(+e.state + Math.round(Math.random() * 30)); }
+        }
+        cb(null, JSON.parse(JSON.stringify(demoDb)));
+        return;
+      }
+      cb(null, { message: 'API running.' });
+    }, 150);
+  }
+
+  /* ---------------------------------------------------------------------
+   * Boot
+   * ------------------------------------------------------------------- */
+  function findAction(el) {
+    while (el && el !== document.body) {
+      if (el.getAttribute && el.getAttribute('data-act')) { return el; }
+      el = el.parentNode;
+    }
+    return null;
+  }
+
+  function init() {
+    S.demo = /[?&]demo=1(&|$)/.test(location.search);
+    if (S.demo) { $('link-home').href = 'home.html?demo=1'; }
+    importTokenFromHash();
+
+    document.addEventListener('click', function (ev) {
+      var el = findAction(ev.target);
+      if (!el) { return; }
+      var act = el.getAttribute('data-act');
+      if (act === 'reload') { cacheBust(); } else if (act === 'logout') { logout(); }
+    }, false);
+    $('token-save').addEventListener('click', onSaveToken, false);
+    $('token-input').addEventListener('keydown', function (ev) { if (ev.keyCode === 13) { onSaveToken(); } }, false);
+    $('token-show').addEventListener('click', function () {
+      var i = $('token-input');
+      i.type = i.type === 'password' ? 'text' : 'password';
+    }, false);
+    var visEvent = document.hidden !== undefined ? 'visibilitychange' : 'webkitvisibilitychange';
+    document.addEventListener(visEvent, function () { if (!pageHidden() && S.running) { poll(); } }, false);
+
+    tickClock();
+    setInterval(tickClock, 1000);
+    updateDim();
+    setInterval(updateDim, 60000);
+    if (CONFIG.PIXEL_SHIFT_MS > 0) { setInterval(pixelShift, CONFIG.PIXEL_SHIFT_MS); }
+
+    S.token = S.demo ? 'demo' : store.get(CONFIG.TOKEN_KEY);
+    if (S.token) { startApp(); } else { showSetup(''); }
+  }
+
+  init();
+}());
+</script>
+</body>
+</html>

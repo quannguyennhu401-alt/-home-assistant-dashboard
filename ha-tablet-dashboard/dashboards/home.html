@@ -1,0 +1,975 @@
+<!DOCTYPE html>
+<!--
+  ha-tablet-dashboard / home.html
+  Home control panel for old tablets (reference: Samsung Galaxy Tab A6 SM-T285, Android 5.1.1).
+
+  Deploy: copy this file to <HA config>/www/  ->  open http://<HA-IP>:8123/local/home.html
+  Demo:   open home.html?demo=1 in any browser (mock data, no Home Assistant needed)
+
+  Compatibility rules this file follows on purpose (see docs/COMPATIBILITY.md):
+    - JavaScript is plain ES5: var/function, string concatenation, XMLHttpRequest + callbacks.
+    - CSS uses flexbox only: no CSS Grid, no custom properties, no flex `gap`.
+    - No external files, fonts, icon fonts or libraries. Icons are inline SVG.
+    - The Home Assistant token lives only in this device's localStorage. Never put it in this file.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0b0f14">
+<title>Home | HA Tablet Dashboard</title>
+<style>
+  * { -webkit-box-sizing: border-box; box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: #0b0f14; color: #d7dee8;
+    font-family: Roboto, "Droid Sans", "Segoe UI", Arial, sans-serif; font-size: 15px;
+    -webkit-tap-highlight-color: rgba(0, 0, 0, 0);
+    -webkit-user-select: none; user-select: none;
+    -webkit-text-size-adjust: 100%;
+  }
+  button { font-family: inherit; font-size: inherit; color: inherit; cursor: pointer; }
+  .hidden { display: none !important; }
+
+  /* ---------- flex helpers (with -webkit- prefixes for older Chromium/Safari) ---------- */
+  .row { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; }
+  .grow { -webkit-flex: 1 1 auto; flex: 1 1 auto; min-width: 0; }
+  .wrap { -webkit-flex-wrap: wrap; flex-wrap: wrap; }
+
+  /* ---------- app shell ---------- */
+  .app { min-height: 100%; padding: 10px 12px 12px; }
+  .topbar { margin-bottom: 10px; }
+  .clock-time { font-size: 34px; font-weight: 300; letter-spacing: 1px; color: #ffffff; }
+  .clock-sec { font-size: 16px; color: #6b7a8c; margin-left: 2px; }
+  .clock-date { font-size: 14px; color: #8a97a8; margin-left: 12px; }
+  .conn { font-size: 13px; color: #8a97a8; margin-right: 8px; white-space: nowrap; }
+  .conn .dot { display: inline-block; width: 8px; height: 8px; border-radius: 4px; background: #6b7a8c; margin-right: 6px; }
+  .conn.ok .dot { background: #3ccf7a; }
+  .conn.bad { color: #ff8a80; }
+  .conn.bad .dot { background: #ff5252; }
+  .icon-btn {
+    background: #131a22; border: 1px solid #1f2a36; border-radius: 8px;
+    min-width: 40px; height: 40px; margin-left: 6px; padding: 0 10px;
+    color: #c4cedb; text-decoration: none; line-height: 38px; text-align: center; font-size: 15px;
+  }
+  .icon-btn:active { background: #1f2a36; }
+
+  .banner { background: #3a1d1d; border: 1px solid #6b2b2b; color: #ffcdd2; border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; font-size: 14px; }
+  .toast { position: fixed; left: 50%; bottom: 18px; width: 320px; margin-left: -160px; background: #263445; color: #fff; text-align: center; border-radius: 8px; padding: 10px; font-size: 14px; z-index: 20; }
+
+  /* Mobile first: columns stack. Two columns once there is room (SM-T285 landscape is roughly 850-960 CSS px wide). */
+  .cols { display: block; }
+  .col { min-width: 0; }
+  @media (min-width: 760px) {
+    .cols { display: -webkit-flex; display: flex; -webkit-align-items: flex-start; align-items: flex-start; }
+    .col { -webkit-flex: 1 1 0; flex: 1 1 0; }
+    .col-left { margin-right: 12px; }
+  }
+
+  .panel { background: #111820; border: 1px solid #1c2631; border-radius: 10px; padding: 10px 12px 12px; margin-bottom: 12px; }
+  .panel-title { font-size: 12px; letter-spacing: 1.5px; text-transform: uppercase; color: #6b7a8c; margin: 0 0 8px; font-weight: 500; }
+  .empty { color: #5d6b7c; font-size: 14px; padding: 6px 2px; }
+  .stale { opacity: 0.45; }
+
+  /* Grid made of flex-wrap + padded cells (no CSS Grid, no gap). */
+  .cells { display: -webkit-flex; display: flex; -webkit-flex-wrap: wrap; flex-wrap: wrap; margin: -4px; }
+  .cell { padding: 4px; }
+  .w50 { width: 50%; }
+  .w33 { width: 33.3333%; }
+
+  /* ---------- sensor cards ---------- */
+  .card { background: #16202b; border-radius: 8px; padding: 10px; }
+  .sensor .ico { width: 30px; height: 30px; margin-right: 10px; -webkit-flex: 0 0 auto; flex: 0 0 auto; }
+  .sensor.temp .ico { fill: #ff9e57; }
+  .sensor.hum .ico { fill: #4fb3ff; }
+  .val { font-size: 26px; font-weight: 300; color: #ffffff; line-height: 1.1; white-space: nowrap; }
+  .unit { font-size: 14px; color: #8a97a8; margin-left: 2px; }
+  .name { font-size: 13px; color: #8a97a8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .na .val { color: #5d6b7c; }
+
+  /* ---------- toggles ---------- */
+  .toggle {
+    display: block; width: 100%; height: 64px; text-align: left; padding: 8px 10px;
+    background: #16202b; border: 1px solid #1c2631; border-radius: 8px;
+  }
+  .toggle .ico { width: 22px; height: 22px; fill: #5d6b7c; margin-right: 8px; -webkit-flex: 0 0 auto; flex: 0 0 auto; }
+  .toggle .t-name { font-size: 14px; color: #c4cedb; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .toggle .t-state { font-size: 12px; color: #5d6b7c; }
+  .toggle.on { background: #2a2414; border-color: #5c4a1a; }
+  .toggle.on .ico { fill: #ffc24b; }
+  .toggle.on .t-state { color: #ffc24b; }
+  .toggle.sw.on { background: #14281e; border-color: #1f5a3a; }
+  .toggle.sw.on .ico { fill: #3ccf7a; }
+  .toggle.sw.on .t-state { color: #3ccf7a; }
+  .toggle.unavail { opacity: 0.4; }
+  .toggle.busy { opacity: 0.7; }
+
+  /* ---------- camera ---------- */
+  .cam-box { position: relative; width: 100%; padding-top: 56.25%; background: #000; border-radius: 8px; overflow: hidden; }
+  .cam-box img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: contain; }
+  .cam-msg { position: absolute; left: 0; right: 0; top: 45%; text-align: center; color: #5d6b7c; font-size: 14px; }
+  .live { color: #ff5252; font-weight: 700; margin-left: 6px; letter-spacing: 1px; }
+  .live.off { color: #5d6b7c; }
+  .tabs { margin-top: 8px; }
+  .chip {
+    background: #16202b; border: 1px solid #1c2631; border-radius: 16px;
+    padding: 6px 12px; margin: 0 6px 6px 0; font-size: 13px; color: #8a97a8;
+  }
+  .chip.active { background: #1d3a57; border-color: #2c5b88; color: #ffffff; }
+
+  /* ---------- climate ---------- */
+  .clim + .clim { margin-top: 10px; }
+  .clim-name { font-size: 15px; color: #c4cedb; }
+  .clim-state { font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: #4fb3ff; }
+  .clim-state.off { color: #5d6b7c; }
+  .clim-main { margin: 6px 0 8px; }
+  .step {
+    width: 56px; height: 56px; border-radius: 28px; font-size: 28px; line-height: 52px; padding: 0;
+    background: #16202b; border: 1px solid #2a3846; color: #ffffff;
+  }
+  .step:active { background: #2a3846; }
+  .step[disabled] { opacity: 0.3; }
+  .clim-target { text-align: center; }
+  .clim-target .big { font-size: 44px; font-weight: 300; color: #ffffff; line-height: 1; }
+  .clim-target .big.pending { color: #ffc24b; }
+  .clim-cur { font-size: 13px; color: #8a97a8; margin-top: 4px; }
+
+  /* ---------- setup screen ---------- */
+  .setup { max-width: 560px; margin: 0 auto; padding: 24px 16px; }
+  .setup h1 { font-size: 22px; font-weight: 400; color: #ffffff; margin: 0 0 8px; }
+  .setup p, .setup li { color: #8a97a8; font-size: 14px; line-height: 1.5; }
+  .setup ol { padding-left: 20px; }
+  .setup input {
+    width: 100%; height: 44px; padding: 0 10px; margin: 8px 0;
+    background: #111820; border: 1px solid #2a3846; border-radius: 8px; color: #ffffff; font-size: 14px;
+    -webkit-user-select: text; user-select: text;
+  }
+  .btn-primary { background: #2c6bd6; border: 0; border-radius: 8px; height: 44px; padding: 0 20px; color: #fff; }
+  .btn-primary[disabled] { opacity: 0.5; }
+  .setup-msg { color: #ff8a80; font-size: 14px; min-height: 20px; }
+  .setup-msg.ok { color: #3ccf7a; }
+  code { background: #16202b; padding: 1px 5px; border-radius: 4px; color: #c4cedb; }
+
+  /* Night dimming overlay: a black layer is cheaper than changing every colour. */
+  .dim { position: fixed; left: 0; top: 0; right: 0; bottom: 0; background: #000; pointer-events: none; z-index: 30; }
+</style>
+</head>
+<body>
+
+<!-- ================= First-run setup ================= -->
+<div id="setup" class="setup hidden">
+  <h1>Connect to Home Assistant</h1>
+  <p>This dashboard needs a <b>long-lived access token</b>. It is stored only in this browser (localStorage) on this tablet.</p>
+  <ol>
+    <li>In Home Assistant open <b>Profile &rarr; Security &rarr; Long-lived access tokens</b> and create one.</li>
+    <li>Copy it right away: Home Assistant shows a token only once.</li>
+    <li>Paste it below. You do this once per device.</li>
+  </ol>
+  <input id="token-input" type="password" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Paste long-lived access token">
+  <div class="row">
+    <button id="token-save" class="btn-primary">Connect</button>
+    <span class="grow"></span>
+    <button id="token-show" class="icon-btn">Show</button>
+  </div>
+  <p id="setup-msg" class="setup-msg"></p>
+  <p>No Home Assistant at hand? Open <code>home.html?demo=1</code> to try the dashboard with sample data.</p>
+</div>
+
+<!-- ================= Dashboard ================= -->
+<div id="app" class="app hidden">
+  <div class="topbar row">
+    <div class="grow row">
+      <span class="clock-time" id="clock-time">--:--</span><span class="clock-sec" id="clock-sec"></span>
+      <span class="clock-date" id="clock-date"></span>
+    </div>
+    <span id="conn" class="conn"><span class="dot"></span><span id="conn-text">connecting</span></span>
+    <button class="icon-btn" data-act="reload" title="Reload (bypass cache)">&#x21bb;</button>
+    <a class="icon-btn" id="link-terminal" href="terminal.html" title="Homelab terminal">&gt;_</a>
+    <button class="icon-btn" data-act="logout" title="Forget token on this device">&#x2715;</button>
+  </div>
+
+  <div id="banner" class="banner hidden"></div>
+
+  <div id="cols" class="cols">
+    <div class="col col-left">
+      <div class="panel">
+        <h2 class="panel-title">Climate sensors</h2>
+        <div id="sensors"></div>
+      </div>
+      <div class="panel">
+        <h2 class="panel-title">Switches &amp; lights</h2>
+        <div id="toggles"></div>
+      </div>
+    </div>
+    <div class="col col-right">
+      <div class="panel">
+        <h2 class="panel-title">Camera <span id="cam-live" class="live off">&#9679; LIVE</span></h2>
+        <div class="cam-box">
+          <img id="cam-img" alt="">
+          <div id="cam-msg" class="cam-msg">No camera found</div>
+        </div>
+        <div id="cam-tabs" class="tabs row wrap"></div>
+      </div>
+      <div class="panel">
+        <h2 class="panel-title">Air conditioning</h2>
+        <div id="climate"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+<div id="dim" class="dim hidden"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* =====================================================================
+   * CONFIG: the only part you normally edit. Everything else auto-detects.
+   * =================================================================== */
+  var CONFIG = {
+    // '' = same origin. Correct when Home Assistant serves this file from config/www/
+    // (http://<HA-IP>:8123/local/home.html), which also avoids CORS completely.
+    // Only set something like 'http://<HA-IP>:8123' if you host this file elsewhere AND
+    // added that origin to `http: cors_allowed_origins` in configuration.yaml.
+    HA_URL: '',
+
+    POLL_MS: 10000,          // how often /api/states is fetched
+    CAMERA_MS: 1000,         // camera snapshot interval (next frame waits for the previous one)
+    TIMEOUT_MS: 8000,        // request timeout; after that the dashboard shows "offline"
+    TEMP_DEBOUNCE_MS: 700,   // wait after the last +/- tap before sending set_temperature
+
+    // Entities to hide. Exact entity_id, or a prefix ending with '*'.
+    HIDE: [
+      // 'sensor.outdoor_temperature',
+      // 'switch.adguard_home_*'
+    ],
+
+    TOGGLE_DOMAINS: ['switch', 'light'],
+    MAX_SENSORS: 8,
+    MAX_TOGGLES: 12,
+
+    // Night dimming overlay (local hours, 24h clock). Set to null to disable.
+    DIM: { from: 23, to: 6, opacity: 0.55 },
+    // Shift the whole layout by a few pixels every N ms to reduce burn-in. 0 disables.
+    PIXEL_SHIFT_MS: 180000,
+
+    // Shared with terminal.html (same origin = same localStorage), so one setup covers both.
+    TOKEN_KEY: 'ha_tablet_dash.token',
+
+    DAYS: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+    MONTHS: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+  };
+
+  /* Entities that belong on the homelab terminal, not on the home panel
+     (System Monitor and AdGuard Home sensors also report temperature and %). */
+  var SERVER_ENTITY_RE = /^sensor\.(system_monitor_|processor_|memory_|disk_|swap_|load_|last_boot|network_|packets_|ipv4_|ipv6_)|adguard/;
+
+  /* ---------------------------------------------------------------------
+   * State
+   * ------------------------------------------------------------------- */
+  var S = {
+    demo: false,
+    token: null,
+    running: false,
+    entities: [],
+    byId: {},
+    cameras: [],
+    camIndex: 0,
+    camTimer: null,
+    pollTimer: null,
+    online: null,
+    lastOk: 0,
+    busy: {},          // entity_id -> true while a toggle is in flight
+    pendingTemp: {},   // entity_id -> target temperature not yet sent
+    tempTimers: {},
+    toastTimer: null
+  };
+
+  function $(id) { return document.getElementById(id); }
+
+  /* ---------------------------------------------------------------------
+   * Small utilities (ES5 only: no String#startsWith, Array#includes, etc.)
+   * ------------------------------------------------------------------- */
+  function esc(s) {
+    return String(s === null || s === undefined ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  function num(v) {
+    var n = parseFloat(v);
+    return isNaN(n) || !isFinite(n) ? null : n;
+  }
+  function fmt(n, decimals) {
+    if (n === null) { return 'n/a'; }
+    var f = Math.pow(10, decimals);
+    return String(Math.round(n * f) / f);
+  }
+  function pad2(n) { return n < 10 ? '0' + n : String(n); }
+  function domainOf(id) { return id.split('.')[0]; }
+  function attrs(e) { return (e && e.attributes) || {}; }
+  function fname(e) { return attrs(e).friendly_name || e.entity_id; }
+  function inList(list, v) {
+    for (var i = 0; i < list.length; i++) { if (list[i] === v) { return true; } }
+    return false;
+  }
+  function isHidden(id) {
+    for (var i = 0; i < CONFIG.HIDE.length; i++) {
+      var p = CONFIG.HIDE[i];
+      if (p.charAt(p.length - 1) === '*') {
+        if (id.indexOf(p.slice(0, -1)) === 0) { return true; }
+      } else if (p === id) { return true; }
+    }
+    return false;
+  }
+  function isUnavailable(e) { return e.state === 'unavailable' || e.state === 'unknown'; }
+  function pageHidden() { return document.hidden || document.webkitHidden || false; }
+
+  /* Set innerHTML only when it actually changed: avoids re-layout every poll on a slow GPU. */
+  function setHTML(el, html) {
+    if (el._lastHTML !== html) { el.innerHTML = html; el._lastHTML = html; }
+  }
+  function setText(el, text) {
+    if (el._lastText !== text) { el.textContent = text; el._lastText = text; }
+  }
+  function show(el, on) {
+    var c = ' ' + el.className + ' ';
+    var has = c.indexOf(' hidden ') !== -1;
+    if (on && has) { el.className = c.replace(' hidden ', ' ').replace(/^\s+|\s+$/g, ''); }
+    if (!on && !has) { el.className = (el.className + ' hidden').replace(/^\s+/, ''); }
+  }
+
+  /* localStorage can throw (private mode, quota, disabled storage). */
+  var store = {
+    get: function (k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
+    set: function (k, v) { try { window.localStorage.setItem(k, v); return true; } catch (e) { return false; } },
+    del: function (k) { try { window.localStorage.removeItem(k); } catch (e) { /* ignore */ } }
+  };
+
+  /* ---------------------------------------------------------------------
+   * Home Assistant REST client.
+   * XMLHttpRequest + callbacks instead of fetch/Promise: fetch only exists from
+   * Chromium 42 and Promise from 32, while un-updated Android 4.4/5.0 WebViews are older.
+   * cb(err, data) where err = { type: 'auth'|'network'|'timeout'|'http'|'parse', status }
+   * ------------------------------------------------------------------- */
+  function request(method, path, body, cb) {
+    if (S.demo) { demoRequest(method, path, body, cb); return; }
+    var xhr = new XMLHttpRequest();
+    var done = false;
+    function finish(err, data) { if (!done) { done = true; cb(err, data); } }
+    try {
+      xhr.open(method, CONFIG.HA_URL + path, true);
+      xhr.timeout = CONFIG.TIMEOUT_MS;
+      xhr.setRequestHeader('Authorization', 'Bearer ' + S.token);
+      if (body) { xhr.setRequestHeader('Content-Type', 'application/json'); }
+    } catch (e) {
+      finish({ type: 'network', status: 0 });
+      return;
+    }
+    xhr.onload = function () {
+      var st = xhr.status;
+      if (st >= 200 && st < 300) {
+        var data = null;
+        try { data = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch (e2) {
+          finish({ type: 'parse', status: st });
+          return;
+        }
+        finish(null, data);
+      } else if (st === 401 || st === 403) {
+        finish({ type: 'auth', status: st });
+      } else {
+        finish({ type: st === 0 ? 'network' : 'http', status: st });
+      }
+    };
+    xhr.onerror = function () { finish({ type: 'network', status: 0 }); };
+    xhr.ontimeout = function () { finish({ type: 'timeout', status: 0 }); };
+    // Fallback for engines without xhr.timeout support.
+    setTimeout(function () { if (!done) { try { xhr.abort(); } catch (e3) { /* ignore */ } finish({ type: 'timeout', status: 0 }); } }, CONFIG.TIMEOUT_MS + 1000);
+    xhr.send(body ? JSON.stringify(body) : null);
+  }
+
+  function callService(domain, service, data, cb) {
+    request('POST', '/api/services/' + domain + '/' + service, data, cb || function () {});
+  }
+
+  function errText(err) {
+    if (!err) { return ''; }
+    if (err.type === 'timeout') { return 'request timed out'; }
+    if (err.type === 'network') { return 'network error'; }
+    if (err.type === 'parse') { return 'unexpected response'; }
+    return 'HTTP ' + err.status;
+  }
+
+  function authMessage(err) {
+    if (err.status === 403) {
+      return 'Home Assistant answered 403 Forbidden. If wrong tokens were tried several times, ' +
+        'ip_ban may have banned this tablet: check config/ip_bans.yaml, then paste a valid token.';
+    }
+    return 'Home Assistant rejected the token (401). Tokens are shown only once when created, ' +
+      'so if you lost it, create a new long-lived token and paste it here.';
+  }
+
+  /* ---------------------------------------------------------------------
+   * Setup / token handling
+   * ------------------------------------------------------------------- */
+
+  /* Optional one-time import: home.html#token=XXXX. The hash never reaches the server;
+     it is removed from the address bar immediately after reading. */
+  function importTokenFromHash() {
+    var m = /[#&]token=([^&]+)/.exec(location.hash || '');
+    if (!m) { return; }
+    store.set(CONFIG.TOKEN_KEY, decodeURIComponent(m[1]));
+    if (window.history && history.replaceState) {
+      history.replaceState(null, '', location.pathname + location.search);
+    } else {
+      location.hash = '';
+    }
+  }
+
+  function showSetup(msg) {
+    stopRunning();
+    show($('app'), false);
+    show($('setup'), true);
+    var m = $('setup-msg');
+    m.className = 'setup-msg';
+    m.textContent = msg || '';
+  }
+
+  function onSaveToken() {
+    var input = $('token-input');
+    var token = (input.value || '').replace(/\s+/g, '');
+    var msg = $('setup-msg');
+    var btn = $('token-save');
+    if (token.length < 20) {
+      msg.className = 'setup-msg';
+      msg.textContent = 'That does not look like a long-lived token. Paste the whole string.';
+      return;
+    }
+    btn.disabled = true;
+    msg.className = 'setup-msg ok';
+    msg.textContent = 'Checking token...';
+    S.token = token;
+    request('GET', '/api/', null, function (err) {
+      btn.disabled = false;
+      if (err) {
+        msg.className = 'setup-msg';
+        if (err.type === 'auth') {
+          msg.textContent = authMessage(err);
+        } else {
+          msg.textContent = 'Could not reach Home Assistant (' + errText(err) + '). ' +
+            'Open this page from http://<HA-IP>:8123/local/... on the same network.';
+        }
+        return;
+      }
+      if (!store.set(CONFIG.TOKEN_KEY, token)) {
+        toast('Browser storage is disabled: the token works until this tab is closed.');
+      }
+      input.value = '';
+      startApp();
+    });
+  }
+
+  function logout() {
+    if (!window.confirm('Forget the Home Assistant token on this tablet?')) { return; }
+    store.del(CONFIG.TOKEN_KEY);
+    S.token = null;
+    showSetup('Token removed from this device.');
+  }
+
+  /* Reload with ?v=<timestamp> so an old cached copy of this file is never shown. */
+  function cacheBust() {
+    var q = location.search.replace(/([?&])v=\d+&?/, '$1').replace(/[?&]$/, '');
+    location.href = location.pathname + (q ? q + '&' : '?') + 'v=' + new Date().getTime();
+  }
+
+  /* ---------------------------------------------------------------------
+   * Polling loop (setTimeout chain, so a slow response never overlaps the next one)
+   * ------------------------------------------------------------------- */
+  function startApp() {
+    show($('setup'), false);
+    show($('app'), true);
+    S.running = true;
+    poll();
+    camLoop();
+  }
+
+  function stopRunning() {
+    S.running = false;
+    clearTimeout(S.pollTimer);
+    clearTimeout(S.camTimer);
+  }
+
+  function schedulePoll(ms) {
+    clearTimeout(S.pollTimer);
+    if (S.running) { S.pollTimer = setTimeout(poll, ms); }
+  }
+
+  function poll() {
+    if (!S.running) { return; }
+    if (pageHidden()) { schedulePoll(CONFIG.POLL_MS); return; }
+    request('GET', '/api/states', null, function (err, data) {
+      if (!S.running) { return; }
+      if (err) {
+        if (err.type === 'auth') {
+          // Stop immediately: hammering HA with a bad token can trigger ip_ban.
+          showSetup(authMessage(err));
+          return;
+        }
+        setOnline(false, err);
+      } else if (!data || typeof data.length !== 'number') {
+        setOnline(false, { type: 'parse', status: 200 });
+      } else {
+        setOnline(true);
+        ingest(data);
+        render();
+      }
+      schedulePoll(CONFIG.POLL_MS);
+    });
+  }
+
+  function refreshSoon() { schedulePoll(800); }
+
+  function setOnline(ok, err) {
+    S.online = ok;
+    if (ok) { S.lastOk = new Date().getTime(); }
+    var conn = $('conn');
+    conn.className = 'conn ' + (ok ? 'ok' : 'bad');
+    if (ok) {
+      setText($('conn-text'), 'online');
+      show($('banner'), false);
+    } else {
+      setText($('conn-text'), 'offline');
+      var since = S.lastOk ? ' Last update ' + timeStr(new Date(S.lastOk)) + '.' : '';
+      setText($('banner'), 'Home Assistant is unreachable (' + errText(err) + '). Showing the last known data and retrying every ' +
+        Math.round(CONFIG.POLL_MS / 1000) + ' s.' + since);
+      show($('banner'), true);
+    }
+    $('cols').className = ok ? 'cols' : 'cols stale';
+  }
+
+  /* ---------------------------------------------------------------------
+   * Entity auto-detection
+   * ------------------------------------------------------------------- */
+  function isTemperature(e) {
+    var a = attrs(e);
+    var u = a.unit_of_measurement;
+    return a.device_class === 'temperature' || u === '\u00b0C' || u === '\u00b0F';
+  }
+
+  /* Unit '%' alone would also match battery, CPU and signal sensors, so without a
+     device_class we additionally require a humidity-like word in the id or name. */
+  function isHumidity(e) {
+    var a = attrs(e);
+    if (a.device_class === 'humidity') { return true; }
+    if (a.device_class || a.unit_of_measurement !== '%') { return false; }
+    return /humid|moist|do_am|doam/i.test(e.entity_id + ' ' + (a.friendly_name || ''));
+  }
+
+  function ingest(list) {
+    var byId = {};
+    var kept = [];
+    var cams = [];
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i];
+      if (!e || !e.entity_id || isHidden(e.entity_id)) { continue; }
+      byId[e.entity_id] = e;
+      kept.push(e);
+      if (domainOf(e.entity_id) === 'camera') { cams.push(e); }
+    }
+    // Keep optimistic state for toggles that are still in flight.
+    for (var id in S.busy) {
+      if (S.busy.hasOwnProperty(id) && S.busy[id] && S.byId[id] && byId[id]) { byId[id].state = S.byId[id].state; }
+    }
+    S.entities = kept;
+    S.byId = byId;
+    S.cameras = cams;
+  }
+
+  function pick(test, max) {
+    var out = [];
+    for (var i = 0; i < S.entities.length && out.length < max; i++) {
+      if (test(S.entities[i])) { out.push(S.entities[i]); }
+    }
+    return out;
+  }
+
+  /* ---------------------------------------------------------------------
+   * Rendering
+   * ------------------------------------------------------------------- */
+  var ICON = {
+    temp: '<svg class="ico" viewBox="0 0 24 24"><path d="M15 13V5a3 3 0 0 0-6 0v8a5 5 0 1 0 6 0zm-3 7a3 3 0 0 1-1.5-5.6V5a1.5 1.5 0 0 1 3 0v9.4A3 3 0 0 1 12 20z"/></svg>',
+    hum: '<svg class="ico" viewBox="0 0 24 24"><path d="M12 2s-7 8-7 13a7 7 0 0 0 14 0c0-5-7-13-7-13zm0 18a5 5 0 0 1-5-5c0-.6.1-1.2.4-1.9L12 18.8V20z"/></svg>',
+    light: '<svg class="ico" viewBox="0 0 24 24"><path d="M9 21h6v-1H9v1zm3-19a7 7 0 0 0-4 12.7V17a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-2.3A7 7 0 0 0 12 2z"/></svg>',
+    power: '<svg class="ico" viewBox="0 0 24 24"><path d="M13 3h-2v10h2V3zm4.8 2.2-1.4 1.4A6 6 0 1 1 7.6 6.6L6.2 5.2A8 8 0 1 0 17.8 5.2z"/></svg>'
+  };
+
+  function render() {
+    renderSensors();
+    renderToggles();
+    renderCameraTabs();
+    renderClimate();
+  }
+
+  function renderSensors() {
+    var notServer = function (e) {
+      return domainOf(e.entity_id) === 'sensor' && !SERVER_ENTITY_RE.test(e.entity_id);
+    };
+    var temps = pick(function (e) { return notServer(e) && isTemperature(e); }, CONFIG.MAX_SENSORS);
+    var hums = pick(function (e) { return notServer(e) && isHumidity(e); }, CONFIG.MAX_SENSORS);
+    var html = '';
+    var count = 0;
+    var i;
+    for (i = 0; i < temps.length && count < CONFIG.MAX_SENSORS; i++, count++) { html += sensorCell(temps[i], 'temp'); }
+    for (i = 0; i < hums.length && count < CONFIG.MAX_SENSORS; i++, count++) { html += sensorCell(hums[i], 'hum'); }
+    setHTML($('sensors'), count ? '<div class="cells">' + html + '</div>' :
+      '<div class="empty">No temperature or humidity sensors found.</div>');
+  }
+
+  function sensorCell(e, kind) {
+    var v = num(e.state);
+    var unit = v === null ? '' : (attrs(e).unit_of_measurement || (kind === 'hum' ? '%' : ''));
+    return '<div class="cell w50"><div class="card sensor row ' + kind + (v === null ? ' na' : '') + '">' +
+      ICON[kind] +
+      '<div class="grow"><div class="val">' + esc(fmt(v, kind === 'hum' ? 0 : 1)) +
+      '<span class="unit">' + esc(unit) + '</span></div>' +
+      '<div class="name">' + esc(fname(e)) + '</div></div></div></div>';
+  }
+
+  function renderToggles() {
+    var list = pick(function (e) { return inList(CONFIG.TOGGLE_DOMAINS, domainOf(e.entity_id)); }, CONFIG.MAX_TOGGLES);
+    if (!list.length) {
+      setHTML($('toggles'), '<div class="empty">No switches or lights found.</div>');
+      return;
+    }
+    var html = '<div class="cells">';
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i];
+      var dom = domainOf(e.entity_id);
+      var un = isUnavailable(e);
+      var cls = 'toggle ' + (dom === 'light' ? 'lt' : 'sw') +
+        (e.state === 'on' ? ' on' : '') + (un ? ' unavail' : '') + (S.busy[e.entity_id] ? ' busy' : '');
+      html += '<div class="cell w33"><button class="' + cls + '" data-act="toggle" data-id="' + esc(e.entity_id) + '"' +
+        (un ? ' disabled' : '') + '><div class="row">' + (dom === 'light' ? ICON.light : ICON.power) +
+        '<div class="grow"><div class="t-name">' + esc(fname(e)) + '</div>' +
+        '<div class="t-state">' + esc(un ? 'n/a' : e.state) + '</div></div></div></button></div>';
+    }
+    setHTML($('toggles'), html + '</div>');
+  }
+
+  function renderClimate() {
+    var list = pick(function (e) { return domainOf(e.entity_id) === 'climate'; }, 4);
+    if (!list.length) {
+      setHTML($('climate'), '<div class="empty">No climate (air conditioner) entities found.</div>');
+      return;
+    }
+    var html = '';
+    for (var i = 0; i < list.length; i++) { html += climateCard(list[i]); }
+    setHTML($('climate'), html);
+  }
+
+  function climateCard(e) {
+    var a = attrs(e);
+    var id = e.entity_id;
+    var un = isUnavailable(e);
+    var pending = S.pendingTemp.hasOwnProperty(id);
+    var target = pending ? S.pendingTemp[id] : num(a.temperature);
+    var cur = num(a.current_temperature);
+    var unit = a.temperature_unit || '\u00b0C';
+    var canStep = !un && target !== null;
+    var modes = a.hvac_modes || [];
+    var h = '<div class="clim" data-id="' + esc(id) + '">' +
+      '<div class="row"><span class="clim-name grow">' + esc(fname(e)) + '</span>' +
+      '<span class="clim-state' + (e.state === 'off' || un ? ' off' : '') + '">' + esc(un ? 'n/a' : e.state) + '</span></div>' +
+      '<div class="clim-main row">' +
+      '<button class="step" data-act="temp" data-dir="-1" data-id="' + esc(id) + '"' + (canStep ? '' : ' disabled') + '>&minus;</button>' +
+      '<div class="clim-target grow"><div class="big' + (pending ? ' pending' : '') + '">' +
+      esc(target === null ? '--' : fmt(target, 1)) + '<span class="unit">' + esc(unit) + '</span></div>' +
+      '<div class="clim-cur">Room ' + esc(cur === null ? 'n/a' : fmt(cur, 1) + unit) + '</div></div>' +
+      '<button class="step" data-act="temp" data-dir="1" data-id="' + esc(id) + '"' + (canStep ? '' : ' disabled') + '>+</button>' +
+      '</div><div class="row wrap">';
+    for (var i = 0; i < modes.length; i++) {
+      h += '<button class="chip' + (modes[i] === e.state ? ' active' : '') + '" data-act="mode" data-mode="' + esc(modes[i]) +
+        '" data-id="' + esc(id) + '"' + (un ? ' disabled' : '') + '>' + esc(modes[i]) + '</button>';
+    }
+    return h + '</div></div>';
+  }
+
+  function renderCameraTabs() {
+    var cams = S.cameras;
+    if (S.camIndex >= cams.length) { S.camIndex = 0; }
+    var html = '';
+    if (cams.length > 1) {
+      for (var i = 0; i < cams.length; i++) {
+        html += '<button class="chip' + (i === S.camIndex ? ' active' : '') + '" data-act="cam" data-index="' + i + '">' +
+          esc(fname(cams[i])) + '</button>';
+      }
+    }
+    setHTML($('cam-tabs'), html);
+  }
+
+  /* ---------------------------------------------------------------------
+   * Camera: preload the next frame off-screen, swap only when it has loaded,
+   * then wait. A slow camera therefore lowers the frame rate instead of queueing requests.
+   * ------------------------------------------------------------------- */
+  function camLoop() {
+    clearTimeout(S.camTimer);
+    if (!S.running) { return; }
+    var cam = S.cameras[S.camIndex];
+    var url = cam ? cameraUrl(cam) : null;
+    if (!url || pageHidden()) {
+      if (!cam) { camStatus('No camera found', false); }
+      S.camTimer = setTimeout(camLoop, CONFIG.CAMERA_MS);
+      return;
+    }
+    var started = new Date().getTime();
+    var img = new Image();
+    img.onload = function () {
+      $('cam-img').src = img.src;
+      camStatus('', true);
+      var wait = CONFIG.CAMERA_MS - (new Date().getTime() - started);
+      S.camTimer = setTimeout(camLoop, wait > 0 ? wait : 0);
+    };
+    img.onerror = function () {
+      camStatus('No signal from ' + fname(cam), false);
+      S.camTimer = setTimeout(camLoop, CONFIG.CAMERA_MS * 3);
+    };
+    img.src = url;
+  }
+
+  function cameraUrl(cam) {
+    if (S.demo) { return demoCameraFrame(fname(cam)); }
+    var pic = attrs(cam).entity_picture; // /api/camera_proxy/camera.x?token=... (short-lived, refreshed by polling)
+    if (!pic || isUnavailable(cam)) { return null; }
+    return CONFIG.HA_URL + pic + (pic.indexOf('?') === -1 ? '?' : '&') + '_=' + new Date().getTime();
+  }
+
+  function camStatus(msg, live) {
+    setText($('cam-msg'), msg);
+    show($('cam-msg'), !!msg);
+    if (!live) { $('cam-img').removeAttribute('src'); }
+    $('cam-live').className = live ? 'live' : 'live off';
+  }
+
+  /* ---------------------------------------------------------------------
+   * Actions (one delegated click handler for the whole page)
+   * ------------------------------------------------------------------- */
+  function findAction(el) {
+    while (el && el !== document.body) {
+      if (el.getAttribute && el.getAttribute('data-act')) { return el; }
+      el = el.parentNode;
+    }
+    return null;
+  }
+
+  function onClick(ev) {
+    var el = findAction(ev.target);
+    if (!el || el.disabled) { return; }
+    var act = el.getAttribute('data-act');
+    var id = el.getAttribute('data-id');
+    if (act === 'toggle') { toggleEntity(id); }
+    else if (act === 'temp') { stepTemperature(id, parseInt(el.getAttribute('data-dir'), 10)); }
+    else if (act === 'mode') { setMode(id, el.getAttribute('data-mode')); }
+    else if (act === 'cam') { S.camIndex = parseInt(el.getAttribute('data-index'), 10) || 0; renderCameraTabs(); camLoop(); }
+    else if (act === 'reload') { cacheBust(); }
+    else if (act === 'logout') { logout(); }
+  }
+
+  function handleActionError(err, what) {
+    if (err.type === 'auth') { showSetup(authMessage(err)); return; }
+    toast('Could not ' + what + ' (' + errText(err) + ').');
+  }
+
+  function toggleEntity(id) {
+    var e = S.byId[id];
+    if (!e || S.busy[id]) { return; }
+    S.busy[id] = true;
+    e.state = e.state === 'on' ? 'off' : 'on'; // optimistic: feel instant on a slow tablet
+    renderToggles();
+    callService(domainOf(id), 'toggle', { entity_id: id }, function (err) {
+      S.busy[id] = false;
+      if (err) { handleActionError(err, 'toggle ' + fname(e)); }
+      refreshSoon();
+    });
+  }
+
+  function stepTemperature(id, dir) {
+    var e = S.byId[id];
+    if (!e) { return; }
+    var a = attrs(e);
+    var step = num(a.target_temp_step) || (a.temperature_unit === '\u00b0F' ? 1 : 0.5);
+    var cur = S.pendingTemp.hasOwnProperty(id) ? S.pendingTemp[id] : num(a.temperature);
+    if (cur === null) { return; }
+    var next = Math.round((cur + dir * step) / step) * step;
+    var min = num(a.min_temp);
+    var max = num(a.max_temp);
+    if (min !== null && next < min) { next = min; }
+    if (max !== null && next > max) { next = max; }
+    S.pendingTemp[id] = next;
+    renderClimate();
+    clearTimeout(S.tempTimers[id]);
+    S.tempTimers[id] = setTimeout(function () {
+      var value = S.pendingTemp[id];
+      callService('climate', 'set_temperature', { entity_id: id, temperature: value }, function (err) {
+        delete S.pendingTemp[id];
+        if (err) { handleActionError(err, 'set the temperature'); }
+        else if (S.byId[id]) { S.byId[id].attributes.temperature = value; }
+        renderClimate();
+        refreshSoon();
+      });
+    }, CONFIG.TEMP_DEBOUNCE_MS);
+  }
+
+  function setMode(id, mode) {
+    var e = S.byId[id];
+    if (!e || e.state === mode) { return; }
+    var prev = e.state;
+    e.state = mode;
+    renderClimate();
+    callService('climate', 'set_hvac_mode', { entity_id: id, hvac_mode: mode }, function (err) {
+      if (err) { e.state = prev; renderClimate(); handleActionError(err, 'change the mode'); }
+      refreshSoon();
+    });
+  }
+
+  function toast(msg) {
+    var t = $('toast');
+    t.textContent = msg;
+    show(t, true);
+    clearTimeout(S.toastTimer);
+    S.toastTimer = setTimeout(function () { show(t, false); }, 3500);
+  }
+
+  /* ---------------------------------------------------------------------
+   * Clock, night dimming, burn-in protection
+   * ------------------------------------------------------------------- */
+  function timeStr(d) { return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds()); }
+
+  function tickClock() {
+    var d = new Date();
+    setText($('clock-time'), pad2(d.getHours()) + ':' + pad2(d.getMinutes()));
+    setText($('clock-sec'), ':' + pad2(d.getSeconds()));
+    setText($('clock-date'), CONFIG.DAYS[d.getDay()] + ', ' + d.getDate() + ' ' + CONFIG.MONTHS[d.getMonth()]);
+  }
+
+  function updateDim() {
+    var dim = $('dim');
+    var c = CONFIG.DIM;
+    if (!c) { show(dim, false); return; }
+    var h = new Date().getHours();
+    var night = c.from > c.to ? (h >= c.from || h < c.to) : (h >= c.from && h < c.to);
+    dim.style.opacity = String(c.opacity);
+    show(dim, night);
+  }
+
+  var SHIFTS = [[0, 0], [2, 1], [1, 3], [-1, 2], [-2, 0], [-1, -2], [1, -1]];
+  var shiftIndex = 0;
+  function pixelShift() {
+    shiftIndex = (shiftIndex + 1) % SHIFTS.length;
+    var t = 'translate(' + SHIFTS[shiftIndex][0] + 'px,' + SHIFTS[shiftIndex][1] + 'px)';
+    var app = $('app');
+    app.style.webkitTransform = t;
+    app.style.transform = t;
+  }
+
+  /* ---------------------------------------------------------------------
+   * Demo mode (?demo=1): fake Home Assistant so the page can be tried anywhere,
+   * e.g. on GitHub Pages. Never used when a real token is configured.
+   * ------------------------------------------------------------------- */
+  var demoDb = null;
+  function demoEntity(id, state, a) { a.friendly_name = a.friendly_name || id; return { entity_id: id, state: state, attributes: a }; }
+  function demoInit() {
+    demoDb = [
+      demoEntity('sensor.living_room_temperature', '27.4', { friendly_name: 'Living room', device_class: 'temperature', unit_of_measurement: '\u00b0C' }),
+      demoEntity('sensor.bedroom_temperature', '25.9', { friendly_name: 'Bedroom', device_class: 'temperature', unit_of_measurement: '\u00b0C' }),
+      demoEntity('sensor.living_room_humidity', '71', { friendly_name: 'Living room humidity', device_class: 'humidity', unit_of_measurement: '%' }),
+      demoEntity('sensor.bedroom_humidity', '64', { friendly_name: 'Bedroom humidity', device_class: 'humidity', unit_of_measurement: '%' }),
+      demoEntity('sensor.system_monitor_processor_temperature', '48', { friendly_name: 'CPU temperature (hidden here)', device_class: 'temperature', unit_of_measurement: '\u00b0C' }),
+      demoEntity('sensor.phone_battery_level', '80', { friendly_name: 'Phone battery', unit_of_measurement: '%' }),
+      demoEntity('light.living_room', 'on', { friendly_name: 'Living room' }),
+      demoEntity('light.kitchen', 'off', { friendly_name: 'Kitchen' }),
+      demoEntity('light.bedroom', 'off', { friendly_name: 'Bedroom' }),
+      demoEntity('switch.fan', 'on', { friendly_name: 'Desk fan' }),
+      demoEntity('switch.water_heater', 'off', { friendly_name: 'Water heater' }),
+      demoEntity('switch.garden_pump', 'unavailable', { friendly_name: 'Garden pump' }),
+      demoEntity('camera.front_door', 'idle', { friendly_name: 'Front door', entity_picture: '/api/camera_proxy/camera.front_door?token=demo' }),
+      demoEntity('camera.garage', 'idle', { friendly_name: 'Garage', entity_picture: '/api/camera_proxy/camera.garage?token=demo' }),
+      demoEntity('climate.bedroom_ac', 'cool', {
+        friendly_name: 'Bedroom AC', temperature: 26, current_temperature: 27.6, target_temp_step: 1,
+        min_temp: 16, max_temp: 30, hvac_modes: ['off', 'cool', 'dry', 'fan_only', 'auto']
+      })
+    ];
+  }
+  function demoRequest(method, path, body, cb) {
+    if (!demoDb) { demoInit(); }
+    setTimeout(function () {
+      if (path === '/api/states') {
+        for (var i = 0; i < demoDb.length; i++) {
+          var e = demoDb[i];
+          var v = num(e.state);
+          if (domainOf(e.entity_id) === 'sensor' && v !== null) {
+            e.state = String(Math.round((v + (Math.random() - 0.5) * 0.4) * 10) / 10);
+          }
+        }
+        cb(null, JSON.parse(JSON.stringify(demoDb)));
+        return;
+      }
+      var m = /^\/api\/services\/(\w+)\/(\w+)$/.exec(path);
+      if (m && body) {
+        for (var j = 0; j < demoDb.length; j++) {
+          var d = demoDb[j];
+          if (d.entity_id !== body.entity_id) { continue; }
+          if (m[2] === 'toggle') { d.state = d.state === 'on' ? 'off' : 'on'; }
+          if (m[2] === 'set_temperature') { d.attributes.temperature = body.temperature; }
+          if (m[2] === 'set_hvac_mode') { d.state = body.hvac_mode; }
+        }
+      }
+      cb(null, []);
+    }, 150);
+  }
+  function demoCameraFrame(name) {
+    var d = new Date();
+    var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">' +
+      '<rect width="640" height="360" fill="#1b2430"/><rect x="40" y="200" width="560" height="120" fill="#243142"/>' +
+      '<rect x="250" y="90" width="140" height="230" fill="#2f3f53"/><circle cx="370" cy="210" r="6" fill="#ffc24b"/>' +
+      '<text x="20" y="34" font-family="monospace" font-size="20" fill="#ffffff">' + esc(name) + '  ' + timeStr(d) + '</text>' +
+      '<text x="20" y="340" font-family="monospace" font-size="14" fill="#8a97a8">DEMO FEED</text></svg>';
+    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  }
+
+  /* ---------------------------------------------------------------------
+   * Boot
+   * ------------------------------------------------------------------- */
+  function init() {
+    S.demo = /[?&]demo=1(&|$)/.test(location.search);
+    if (S.demo) { $('link-terminal').href = 'terminal.html?demo=1'; }
+    importTokenFromHash();
+
+    document.addEventListener('click', onClick, false);
+    $('token-save').addEventListener('click', onSaveToken, false);
+    $('token-input').addEventListener('keydown', function (ev) { if (ev.keyCode === 13) { onSaveToken(); } }, false);
+    $('token-show').addEventListener('click', function () {
+      var i = $('token-input');
+      i.type = i.type === 'password' ? 'text' : 'password';
+    }, false);
+    var visEvent = document.hidden !== undefined ? 'visibilitychange' : 'webkitvisibilitychange';
+    document.addEventListener(visEvent, function () {
+      if (!pageHidden() && S.running) { poll(); camLoop(); }
+    }, false);
+
+    tickClock();
+    setInterval(tickClock, 1000);
+    updateDim();
+    setInterval(updateDim, 60000);
+    if (CONFIG.PIXEL_SHIFT_MS > 0) { setInterval(pixelShift, CONFIG.PIXEL_SHIFT_MS); }
+
+    S.token = S.demo ? 'demo' : store.get(CONFIG.TOKEN_KEY);
+    if (S.token) { startApp(); } else { showSetup(''); }
+  }
+
+  init();
+}());
+</script>
+</body>
+</html>
